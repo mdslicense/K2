@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validasi CAPEX PR-PO-PV</title>
+<link rel="stylesheet" href="css/app.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.0/dist/tesseract.min.js"></script>
+</head>
+<body>
+<header class="app-header">
+  <div class="inner">
+    <div class="title-row">
+      <div class="brand">
+        <h1>Validasi CAPEX PR → PO → PV</h1>
+        <p>Asisten validasi per baris item sesuai SOP CAPEX &middot; hanya merekomendasikan tahan / lanjut, tidak membayar dan tidak mengirim email tanpa persetujuan.</p>
+      </div>
+      <div class="header-tools">
+        <label for="operator">Operator</label>
+        <input type="text" id="operator" placeholder="Nama FP&amp;A">
+        <span class="pill neutral" id="versionChip" title="Versi aturan dan master yang dipakai"></span>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab" role="tab" data-tab="validasi" aria-selected="true">Validasi</button>
+      <button class="tab" role="tab" data-tab="hasil" aria-selected="false">Hasil</button>
+      <button class="tab" role="tab" data-tab="persetujuan" aria-selected="false">Persetujuan <span class="badge hidden" id="queueBadge">0</span></button>
+      <button class="tab" role="tab" data-tab="log" aria-selected="false">Run log</button>
+      <button class="tab" role="tab" data-tab="pengaturan" aria-selected="false">Pengaturan</button>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <!-- VALIDASI -->
+  <section class="panel active" id="panel-validasi" role="tabpanel">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h2>1. Lampirkan dokumen batch</h2></div>
+        <div class="drop" id="drop" tabindex="0" role="button" aria-label="Pilih atau tarik file">
+          <strong>Tarik file ke sini atau klik untuk memilih</strong>
+          <span class="muted small">Paket PDF (1 PDF per PO: PR, PO, lalu 0–n PV) + Daftar Dokumen (.xlsx). Opsional: file Master (.xlsx).</span>
+        </div>
+        <input type="file" id="fileInput" multiple accept=".pdf,.xlsx,.xls" class="hidden">
+        <ul class="file-list" id="fileList"></ul>
+        <div class="btn-row" style="margin-top:12px">
+          <button class="btn primary" id="runBtn" disabled>Jalankan validasi</button>
+          <button class="btn" id="clearBtn">Bersihkan</button>
+        </div>
+        <div class="status-line" id="status" aria-live="polite"></div>
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-head"><h2>2. Atau pantau folder</h2></div>
+          <p class="muted small" style="margin-top:0">Simulasi mailbox CAPEX: pilih folder tempat lampiran email disimpan. Validasi berjalan otomatis saat ada file baru (Edge/Chrome, buka via <span class="mono">serve.ps1</span>).</p>
+          <div class="field"><label for="watchInterval">Periksa setiap (detik)</label><input type="number" id="watchInterval" value="30" min="5" step="5"></div>
+          <div class="btn-row"><button class="btn" id="watchBtn">Pilih folder &amp; pantau</button><span class="small muted" id="watchStatus">Tidak aktif</span></div>
+        </div>
+        <div class="card" id="samplesCard">
+          <div class="card-head"><h2>Paket uji K02</h2></div>
+          <p class="muted small" style="margin-top:0">Data fiktif pelatihan (folder <span class="mono">testdata/</span>). Hanya tersedia saat dibuka lewat server lokal.</p>
+          <div class="btn-row" id="sampleBtns"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- HASIL -->
+  <section class="panel" id="panel-hasil" role="tabpanel">
+    <div id="noResult" class="card empty">Belum ada hasil. Jalankan validasi di tab <b>Validasi</b>.</div>
+    <div id="resultArea" class="hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2>Ringkasan</h2>
+          <div class="btn-row">
+            <button class="btn primary" id="exportXlsx">Ekspor .xlsx</button>
+            <button class="btn" id="exportJson">Ekspor JSON</button>
+          </div>
+        </div>
+        <div class="kpis" id="kpis"></div>
+        <div class="ringkasan" id="ringkasan"></div>
+        <p class="small muted" id="runMeta"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Keputusan per PO</h2><span class="small muted">Klik untuk memfilter laporan</span></div>
+        <div class="po-cards" id="poCards"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Laporan validasi (Template Validasi)</h2></div>
+        <div class="filters">
+          <select id="fPo" aria-label="Filter PO"><option value="">Semua PO</option></select>
+          <select id="fStatus" aria-label="Filter status"><option value="">Semua status</option><option>Perlu review</option><option>Sesuai</option></select>
+          <input type="text" id="fText" placeholder="Cari item / temuan..." aria-label="Cari">
+        </div>
+        <div class="table-wrap"><table class="data" id="laporan"></table></div>
+      </div>
+      <div class="card">
+        <details>
+          <summary>Tahap 3 – Rekonsiliasi PR → PO → PV (angka)</summary>
+          <div class="table-wrap" style="margin-top:10px"><table class="data" id="rekon"></table></div>
+        </details>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Catatan data</h2><span class="small muted">Nilai ragu, tidak lengkap, atau tidak terbaca – cek ulang di halaman PDF yang disebut</span></div>
+        <div class="table-wrap"><table class="data" id="catatan"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PERSETUJUAN -->
+  <section class="panel" id="panel-persetujuan" role="tabpanel">
+    <div class="card">
+      <div class="card-head">
+        <h2>Antrean persetujuan draft email</h2>
+        <div class="btn-row">
+          <label class="small muted" for="approver">Approver</label>
+          <input type="text" id="approver" placeholder="Budget &amp; Reporting Section Head">
+          <select id="qFilter" aria-label="Filter antrean"><option value="menunggu">Menunggu</option><option value="">Semua</option><option value="terkirim">Terkirim</option><option value="dijawab">Dijawab</option><option value="ditolak">Ditolak</option></select>
+        </div>
+      </div>
+      <p class="small muted" style="margin-top:0">Tidak ada yang terkirim sebelum disetujui. "Setujui &amp; kirim" membuka draft di aplikasi email Anda (mailto) – kirim dari sana. PV terkait tetap ditahan sampai pertanyaan dijawab dan validasi dijalankan ulang.</p>
+      <div id="queue"></div>
+    </div>
+  </section>
+
+  <!-- LOG -->
+  <section class="panel" id="panel-log" role="tabpanel">
+    <div class="card">
+      <div class="card-head">
+        <h2>Run log</h2>
+        <div class="btn-row"><button class="btn" id="logCsv">Ekspor CSV</button><button class="btn" id="logJson">Ekspor JSON</button><button class="btn danger" id="logClear">Hapus log</button></div>
+      </div>
+      <p class="small muted" style="margin-top:0">Disimpan di browser ini saja. Ekspor secara berkala untuk audit.</p>
+      <div class="table-wrap"><table class="data" id="logTable"></table></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Log perubahan aturan</h2></div>
+      <div class="table-wrap"><table class="data" id="ruleLog"></table></div>
+    </div>
+  </section>
+
+  <!-- PENGATURAN -->
+  <section class="panel" id="panel-pengaturan" role="tabpanel">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h2>Aturan (konfigurasi)</h2><span class="pill neutral" id="cfgVersion"></span></div>
+        <p class="small muted" style="margin-top:0">Termin, batas pembulatan, dan perlakuan harga lebih rendah adalah asumsi latihan SOP – konfirmasi ke Finance MDS. Setiap perubahan mendapat versi baru dan tercatat di log.</p>
+        <form id="cfgForm">
+          <div class="field"><label for="cRound">Batas selisih pembulatan per baris (Rp)</label><input type="number" id="cRound" min="0" step="1"><span class="hint">Selisih ≤ nilai ini diabaikan (FR-G.1).</span></div>
+          <div class="field"><label for="cPpn">Tarif PPN</label><input type="number" id="cPpn" min="0" max="1" step="0.001"></div>
+          <div class="field"><label for="cPph">Tarif PPh 23 atas jasa</label><input type="number" id="cPph" min="0" max="1" step="0.001"></div>
+          <label class="check"><input type="checkbox" id="cLower"><span>Harga satuan PO lebih rendah dari PR dianggap <b>temuan</b> (default: info penghematan)</span></label>
+          <label class="check"><input type="checkbox" id="cUnder"><span>PV pelunasan yang membayar kurang dari PO tanpa termin/BAST dianggap <b>temuan</b> (pertanyaan terbuka PRD)</span></label>
+          <div class="field"><label for="cDays">Tenggat tindak lanjut (hari kerja)</label><input type="number" id="cDays" min="1" step="1"></div>
+          <div class="field"><label for="cProc">Email Procurement</label><input type="email" id="cProc"></div>
+          <div class="field"><label for="cAp">Email AP</label><input type="email" id="cAp"></div>
+          <div class="field"><label for="cCc">Tembusan (cc)</label><input type="text" id="cCc"></div>
+          <div class="btn-row"><button class="btn primary" type="submit">Simpan aturan</button><button class="btn" type="button" id="cfgReset">Kembalikan default</button></div>
+        </form>
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-head"><h2>Master data</h2></div>
+          <p class="small" id="masterInfo"></p>
+          <div class="btn-row">
+            <button class="btn" id="masterBtn">Unggah Master .xlsx</button>
+            <button class="btn" id="masterReset">Pakai master bawaan</button>
+          </div>
+          <input type="file" id="masterInput" accept=".xlsx" class="hidden">
+          <details style="margin-top:12px"><summary>Lihat isi master</summary><div id="masterView" class="small"></div></details>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Pembacaan dokumen</h2></div>
+          <label class="check"><input type="checkbox" id="ocrToggle" checked><span>OCR halaman scan (unduh model bahasa sekali, ±10 MB). Bila dimatikan, halaman scan dicatat sebagai tidak terbaca.</span></label>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Koreksi manual</h2><button class="btn sm danger" id="corrClear">Hapus semua</button></div>
+          <p class="small muted" style="margin-top:0">Nilai yang diisi operator setelah mengecek PDF asli (dari Catatan data). Dipakai pada jalan berikutnya dan dicatat di run log.</p>
+          <div id="corrList" class="small"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer>Data diproses di browser ini; dokumen tidak diunggah ke server mana pun. Pustaka pdf.js, SheetJS, dan tesseract.js dimuat dari CDN.</footer>
+
+<script src="js/config.js"></script>
+<script src="js/parse-utils.js"></script>
+<script src="js/pdf-extract.js"></script>
+<script src="js/doc-parser.js"></script>
+<script src="js/daftar.js"></script>
+<script src="js/normalize.js"></script>
+<script src="js/validate.js"></script>
+<script src="js/output.js"></script>
+<script src="js/pipeline.js"></script>
+<script src="js/store.js"></script>
+<script src="js/watch.js"></script>
+<script src="tests/manifest.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

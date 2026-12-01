@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><title>Dump teks PDF uji</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.0/dist/tesseract.min.js"></script>
+<script src="../js/parse-utils.js"></script>
+<script src="../js/pdf-extract.js"></script>
+<script src="manifest.js"></script>
+<style>body{font:12px monospace;white-space:pre-wrap;padding:16px;background:#fff;color:#111}</style>
+</head><body><div id="out">Memuat...</div>
+<script>
+(async function () {
+  var out = [];
+  var only = new URLSearchParams(location.search).get('s');
+  for (var s in TEST_PACKS) {
+    if (only && only !== s) continue;
+    for (var f of TEST_PACKS[s].pdfs) {
+      var file = await loadTestFile('../testdata/' + s + '/' + f);
+      var r = await CAPEX.pdf.extractPdf(file, { ocr: new URLSearchParams(location.search).get('ocr') === '1' });
+      out.push('##### ' + f);
+      r.pages.forEach(function (p) {
+        out.push('--- page ' + p.pageNo + (p.ocr ? ' [OCR conf ' + p.ocrConf + (p.ocrError ? ' err ' + p.ocrError : '') + ']' : ''));
+        p.lines.forEach(function (l) { out.push(l.text + (l.lowConfWords && l.lowConfWords.length ? '   {low: ' + l.lowConfWords.join('|') + '}' : '')); });
+      });
+    }
+  }
+  document.getElementById('out').textContent = out.join('\n');
+  window.DONE = true;
+})().catch(function (e) { document.getElementById('out').textContent = 'ERROR ' + e.stack; window.DONE = true; });
+</script></body></html>

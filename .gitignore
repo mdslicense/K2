@@ -1,0 +1,9 @@
+# Pengaturan lokal Claude / editor
+.claude/settings.local.json
+.vscode/
+# File sementara Office
+~$*
+# Hasil ekspor yang diunduh
+Laporan_Validasi_CAPEX_*.xlsx
+Hasil_Validasi_CAPEX_*.json
+RunLog_Validasi_CAPEX.*

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tes Validasi CAPEX</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.0/dist/tesseract.min.js"></script>
+<script src="../js/config.js"></script>
+<script src="../js/parse-utils.js"></script>
+<script src="../js/pdf-extract.js"></script>
+<script src="../js/doc-parser.js"></script>
+<script src="../js/daftar.js"></script>
+<script src="../js/normalize.js"></script>
+<script src="../js/validate.js"></script>
+<script src="../js/output.js"></script>
+<script src="../js/pipeline.js"></script>
+<script src="manifest.js"></script>
+<script src="expected.js"></script>
+<style>
+  :root { --bg:#fff; --fg:#1a1a1a; --ok:#0a7a3e; --bad:#b42318; --muted:#666; --line:#e3e3e3; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#16181c; --fg:#e8e8e8; --ok:#4ade80; --bad:#f87171; --muted:#9a9a9a; --line:#2c2f36; } }
+  body { background:var(--bg); color:var(--fg); font:14px/1.5 system-ui, sans-serif; margin:0; padding:16px; }
+  h1 { font-size:20px; } h2 { font-size:16px; margin-top:24px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); font-weight:600; } .muted { color:var(--muted); }
+  table { border-collapse:collapse; width:100%; } td, th { border-bottom:1px solid var(--line); padding:4px 6px; text-align:left; vertical-align:top; font-size:13px; }
+  .wrap { overflow-x:auto; }
+</style></head>
+<body>
+<h1>Tes Validasi CAPEX PR-PO-PV</h1>
+<p class="muted">Jalankan lewat <code>serve.ps1</code> (http://localhost:8080/tests/tests.html). Tambahkan <code>?runs=3</code> untuk uji konsistensi, <code>?ocr=0</code> untuk melewati OCR.</p>
+<div id="summary">Menjalankan...</div>
+<h2>Unit test</h2><div id="unit" class="wrap"></div>
+<h2>Integrasi paket uji (S1, S2, S3, S5)</h2><div id="integ" class="wrap"></div>
+<script src="unit.js"></script>
+<script>
+(async function () {
+  var qs = new URLSearchParams(location.search);
+  var runs = +(qs.get('runs') || 1);
+  var ocr = qs.get('ocr') !== '0';
+  var unit = window.runUnitTests();
+  document.getElementById('unit').innerHTML = '<table><tr><th>Tes</th><th>Hasil</th><th>Detail</th></tr>' + unit.map(function (u) {
+    return '<tr><td>' + CAPEX.util.escapeHtml(u.name) + '</td><td class="' + (u.ok ? 'ok' : 'bad') + '">' + (u.ok ? 'LULUS' : 'GAGAL') + '</td><td class="muted">' + CAPEX.util.escapeHtml(u.detail || '') + '</td></tr>';
+  }).join('') + '</table>';
+
+  var cfg = JSON.parse(JSON.stringify(CAPEX.DEFAULT_CONFIG));
+  var masterFile = await loadTestFile('../testdata/' + TEST_MASTER);
+  var master = await CAPEX.xlsxIn.readMaster(masterFile);
+  var integRows = [], totals = { req: 0, found: 0, fp: 0, statusWrong: 0, inconsistent: 0 };
+  var cache = {};
+  for (var s in TEST_PACKS) {
+    var files = [await loadTestFile('../testdata/' + s + '/' + TEST_PACKS[s].daftar)];
+    for (var f of TEST_PACKS[s].pdfs) files.push(await loadTestFile('../testdata/' + s + '/' + f));
+    var signatures = [];
+    var result;
+    for (var r = 0; r < runs; r++) {
+      // run pertama membaca PDF; run berikutnya membaca ulang tanpa cache untuk menguji determinisme penuh
+      result = await CAPEX.pipeline.process(files, { config: cfg, master: master, ocr: ocr });
+      signatures.push(JSON.stringify(result.packages.map(function (p) { return [p.poNo, p.status, p.findings.map(function (x) { return x.rule + ':' + x.text; })]; })));
+    }
+    var consistent = signatures.every(function (x) { return x === signatures[0]; });
+    if (!consistent) totals.inconsistent++;
+    var exp = EXPECTED[s];
+    Object.keys(exp).forEach(function (poNo) {
+      var e = exp[poNo];
+      var p = result.packages.find(function (x) { return CAPEX.util.normDocNo(x.poNo) === CAPEX.util.normDocNo(poNo); });
+      var got = {};
+      (p ? p.findings : []).forEach(function (x) { got[x.rule] = (got[x.rule] || 0) + 1; });
+      var missing = [], fps = [];
+      Object.keys(e.required).forEach(function (rule) {
+        totals.req += e.required[rule];
+        var g = Math.min(got[rule] || 0, e.required[rule]);
+        totals.found += g;
+        if (g < e.required[rule]) missing.push(rule + ' (' + (got[rule] || 0) + '/' + e.required[rule] + ')');
+      });
+      Object.keys(got).forEach(function (rule) {
+        if (!(rule in e.required) && !(e.allowed || []).includes(rule)) { fps.push(rule + ' x' + got[rule]); totals.fp += got[rule]; }
+        else if (rule in e.required && got[rule] > e.required[rule]) { fps.push(rule + ' ekstra x' + (got[rule] - e.required[rule])); totals.fp += got[rule] - e.required[rule]; }
+      });
+      var statusOk = p && p.status === e.status && p.payment === e.payment;
+      if (!statusOk) totals.statusWrong++;
+      integRows.push({ s: s, po: poNo, p: p, e: e, missing: missing, fps: fps, statusOk: statusOk, consistent: consistent });
+    });
+    result.packages.forEach(function (p) { if (!Object.keys(exp).some(function (k) { return CAPEX.util.normDocNo(k) === CAPEX.util.normDocNo(p.poNo); })) integRows.push({ s: s, po: p.poNo, p: p, e: null, missing: [], fps: ['PO tak terduga'], statusOk: false, consistent: consistent }); });
+    window['RESULT_' + s] = result;
+  }
+  var E = CAPEX.util.escapeHtml;
+  document.getElementById('integ').innerHTML = '<table><tr><th>Paket</th><th>PO</th><th>Status (hasil / kunci)</th><th>Aturan ditemukan</th><th>Terlewat</th><th>Positif palsu</th><th>Alasan kunci</th></tr>' + integRows.map(function (r) {
+    var rules = r.p ? r.p.findings.map(function (f) { return f.rule; }).join(', ') : '(PO tidak ditemukan)';
+    return '<tr><td>' + r.s + '</td><td>' + E(r.po) + '</td><td class="' + (r.statusOk ? 'ok' : 'bad') + '">' + E(r.p ? r.p.status + ' / ' + r.p.payment : '-') + (r.e ? '<br><span class="muted">' + E(r.e.status + ' / ' + r.e.payment) + '</span>' : '') + '</td><td>' + E(rules || '-') +
+      '</td><td class="' + (r.missing.length ? 'bad' : 'ok') + '">' + E(r.missing.join(', ') || '-') + '</td><td class="' + (r.fps.length ? 'bad' : 'ok') + '">' + E(r.fps.join(', ') || '-') + '</td><td class="muted">' + E(r.e ? r.e.why : '') + '</td></tr>';
+  }).join('') + '</table>';
+  var unitFail = unit.filter(function (u) { return !u.ok; }).length;
+  var recall = totals.req ? (totals.found / totals.req * 100) : 100;
+  window.TEST_SUMMARY = { unitPassed: unit.length - unitFail, unitFailed: unitFail, recall: recall, falsePositives: totals.fp, statusWrong: totals.statusWrong, inconsistentPacks: totals.inconsistent, runs: runs };
+  document.getElementById('summary').innerHTML =
+    '<p>Unit test: <b class="' + (unitFail ? 'bad' : 'ok') + '">' + (unit.length - unitFail) + '/' + unit.length + ' lulus</b> &middot; ' +
+    'Recall temuan: <b class="' + (recall === 100 ? 'ok' : 'bad') + '">' + recall.toFixed(1) + '%</b> (' + totals.found + '/' + totals.req + ') &middot; ' +
+    'Positif palsu: <b class="' + (totals.fp ? 'bad' : 'ok') + '">' + totals.fp + '</b> &middot; Status PO salah: <b class="' + (totals.statusWrong ? 'bad' : 'ok') + '">' + totals.statusWrong + '</b> &middot; ' +
+    'Konsistensi (' + runs + 'x jalan): <b class="' + (totals.inconsistent ? 'bad' : 'ok') + '">' + (totals.inconsistent ? totals.inconsistent + ' paket berbeda' : 'identik') + '</b></p>';
+  window.TESTS_DONE = true;
+})().catch(function (e) { document.getElementById('summary').innerHTML = '<p class="bad">ERROR: ' + CAPEX.util.escapeHtml(e.stack || e) + '</p>'; window.TESTS_DONE = true; });
+</script>
+</body></html>
